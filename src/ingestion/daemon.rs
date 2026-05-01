@@ -103,6 +103,7 @@ impl IndexerDaemon {
         let block_tx = event_tx.clone();
         let block_provider = provider.clone();
         let tips_clone = chain_tips.clone();
+        let block_router = router.clone();
         tokio::spawn(async move {
             let mut last_processed = 0;
             loop {
@@ -113,16 +114,38 @@ impl IndexerDaemon {
                         tracing::debug!("📦 Indexing block {} transactions", b);
                         if let Ok(Some(block)) = block_provider.get_block_by_number(b.into(), true).await {
                             for tx in block.transactions.into_transactions() {
+                                let hash = tx.hash.to_string();
+                                let from = tx.from.to_string();
+                                let to = tx.to.clone().map(|a: alloy::primitives::Address| a.to_string());
+                                let input = tx.input.to_string();
+                                let block_number = b;
+
+                                // Send raw transaction
                                 let _ = block_tx.send(crate::types::IngestedData::Transaction(crate::types::TransactionData {
                                     chain_id,
-                                    hash: tx.hash.to_string(),
-                                    from: tx.from.to_string(),
-                                    to: tx.to.clone().map(|a: alloy::primitives::Address| a.to_string()),
+                                    hash: hash.clone(),
+                                    from: from.clone(),
+                                    to: to.clone(),
                                     value: tx.value.to_be_bytes(),
-                                    block_number: b,
+                                    block_number,
                                     gas_used: 21000,
-                                    input: tx.input.to_string(),
+                                    input: input.clone(),
                                 })).await;
+
+                                // Try to decode if directed to a tracked contract
+                                if let Some(to_addr) = &to {
+                                    if let Ok(decoded) = block_router.route_call(to_addr, &tx.input) {
+                                        let _ = block_tx.send(crate::types::IngestedData::Call(crate::types::CallData {
+                                            chain_id,
+                                            hash: hash.clone(),
+                                            from: from.clone(),
+                                            to: to_addr.clone(),
+                                            function_name: decoded.name,
+                                            params_json: serde_json::to_string(&decoded.params).unwrap_or_default(),
+                                            block_number,
+                                        })).await;
+                                    }
+                                }
                             }
                         }
                         last_processed = b;

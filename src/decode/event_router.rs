@@ -1,5 +1,5 @@
 use alloy::json_abi::JsonAbi;
-use alloy::dyn_abi::EventExt;
+use alloy::dyn_abi::{EventExt, JsonAbiExt};
 use anyhow::{Result, anyhow};
 use alloy::rpc::types::eth::Log as RpcLog;
 use rayon::prelude::*;
@@ -9,6 +9,12 @@ use std::sync::Arc;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct DecodedEvent {
+    pub name: String,
+    pub params: Vec<(String, String)>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct DecodedCall {
     pub name: String,
     pub params: Vec<(String, String)>,
 }
@@ -53,6 +59,36 @@ impl EventRouter {
                 address,
             })
         }).collect()
+    }
+
+    pub fn route_call(&self, address: &str, input: &[u8]) -> Result<DecodedCall> {
+        if input.len() < 4 {
+            return Err(anyhow!("Input too short for function selector"));
+        }
+
+        let abi = self.abi_registry.get(address)
+            .ok_or_else(|| anyhow!("No ABI registered for {}", address))?;
+        
+        let selector = &input[0..4];
+        
+        for func in abi.functions() {
+            if func.selector() == selector {
+                let decoded = func.abi_decode_input(&input[4..], true)?;
+                let mut params = Vec::new();
+                
+                for (i, param) in decoded.iter().enumerate() {
+                    let name = func.inputs.get(i).map(|n| n.name.clone()).unwrap_or_else(|| format!("param{}", i));
+                    params.push((name, format!("{:?}", param)));
+                }
+
+                return Ok(DecodedCall {
+                    name: func.name.clone(),
+                    params,
+                });
+            }
+        }
+        
+        Err(anyhow!("No matching function signature in ABI for selector {:?}", selector))
     }
 
     pub fn route_log(&self, log: &RpcLog) -> Result<DecodedEvent> {

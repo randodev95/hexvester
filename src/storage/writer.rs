@@ -97,6 +97,7 @@ impl RollingWriter {
 pub struct Batcher {
     event_writers: std::collections::HashMap<String, RollingWriter>,
     tx_writer: RollingWriter,
+    call_writers: std::collections::HashMap<String, RollingWriter>,
     db: Arc<crate::config::ConfigDb>,
     receiver: mpsc::Receiver<crate::types::IngestedData>,
     commit_tx: mpsc::Sender<crate::types::CommitSignal>,
@@ -133,6 +134,7 @@ impl Batcher {
         Self {
             event_writers: std::collections::HashMap::new(),
             tx_writer: RollingWriter::new(output_dir.join("transactions"), tx_schema, "transactions".to_string()),
+            call_writers: std::collections::HashMap::new(),
             db,
             receiver,
             commit_tx,
@@ -161,6 +163,9 @@ impl Batcher {
                             }
                             self.finalize(&chain_tips).await?;
                             for (_, w) in self.event_writers {
+                                w.close().await?;
+                            }
+                            for (_, w) in self.call_writers {
                                 w.close().await?;
                             }
                             self.tx_writer.close().await?;
@@ -202,6 +207,14 @@ impl Batcher {
             self.write_transactions(&txs)?;
         }
 
+        let calls: Vec<_> = self.buffer.iter().filter_map(|d| {
+            if let crate::types::IngestedData::Call(c) = d { Some(c.clone()) } else { None }
+        }).collect();
+
+        if !calls.is_empty() {
+            self.write_calls(&calls)?;
+        }
+
         self.buffer.clear();
         Ok(())
     }
@@ -232,6 +245,55 @@ impl Batcher {
         )?;
 
         self.tx_writer.write_record_batch(batch)
+    }
+
+    fn write_calls(&mut self, calls: &[crate::types::CallData]) -> Result<()> {
+        let mut groups: std::collections::HashMap<String, Vec<crate::types::CallData>> = std::collections::HashMap::new();
+        for c in calls {
+            groups.entry(c.function_name.clone()).or_default().push(c.clone());
+        }
+
+        for (name, group) in groups {
+            let len = group.len();
+            let mut hash = Vec::with_capacity(len);
+            let mut from = Vec::with_capacity(len);
+            let mut to = Vec::with_capacity(len);
+            let mut params = Vec::with_capacity(len);
+            let mut blocks = Vec::with_capacity(len);
+
+            for c in group {
+                hash.push(c.hash);
+                from.push(c.from);
+                to.push(c.to);
+                params.push(c.params_json);
+                blocks.push(c.block_number);
+            }
+
+            let writer = self.call_writers.entry(name.clone()).or_insert_with(|| {
+                let schema = Arc::new(Schema::new(vec![
+                    Field::new("hash", DataType::Utf8, false),
+                    Field::new("from", DataType::Utf8, false),
+                    Field::new("to", DataType::Utf8, false),
+                    Field::new("params", DataType::Utf8, false),
+                    Field::new("block_number", DataType::UInt64, false),
+                ]));
+                RollingWriter::new(self.output_dir.join("calls"), schema, format!("calls_{}", name))
+            });
+
+            let batch = RecordBatch::try_new(
+                writer.schema.clone(),
+                vec![
+                    Arc::new(StringArray::from(hash)),
+                    Arc::new(StringArray::from(from)),
+                    Arc::new(StringArray::from(to)),
+                    Arc::new(StringArray::from(params)),
+                    Arc::new(UInt64Array::from(blocks)),
+                ],
+            )?;
+
+            writer.write_record_batch(batch)?;
+        }
+        Ok(())
     }
 
     async fn finalize(&mut self, chain_tips: &dashmap::DashMap<u64, u64>) -> Result<()> {

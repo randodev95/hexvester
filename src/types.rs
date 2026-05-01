@@ -31,10 +31,22 @@ pub struct TransactionData {
     pub input: String,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CallData {
+    pub chain_id: u64,
+    pub hash: String,
+    pub from: String,
+    pub to: String,
+    pub function_name: String,
+    pub params_json: String,
+    pub block_number: u64,
+}
+
 #[derive(Debug, Clone)]
 pub enum IngestedData {
     Event(crate::storage::EventData),
     Transaction(TransactionData),
+    Call(CallData),
 }
 
 pub struct CommitSignal {
