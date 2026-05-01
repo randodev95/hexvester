@@ -1,0 +1,21 @@
+version: '3.8'
+
+services:
+  hexvester:
+    build: .
+    container_name: hexvester-node
+    restart: unless-stopped
+    volumes:
+      # Persist state and data to local host
+      - ./hexvester_data:/root/.hexvester
+    environment:
+      - RUST_LOG=info
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  default:
+    name: hexvester-network

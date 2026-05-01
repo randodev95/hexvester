@@ -1,0 +1,8 @@
+target/
+**/*.parquet
+*.db
+*.db-journal
+*.log
+*.pid
+.DS_Store
+.hexvester/
