@@ -215,7 +215,7 @@ impl IndexerDaemon {
             let checkpoint = if addr.last_synced_block == 0 { 
                 addr.start_block 
             } else { 
-                addr.last_synced_block 
+                addr.last_synced_block + 1
             };
             if checkpoint < current_head {
                 tracing::info!("🚜 Backfilling {} from block {} to {}", addr.address, checkpoint, current_head);
